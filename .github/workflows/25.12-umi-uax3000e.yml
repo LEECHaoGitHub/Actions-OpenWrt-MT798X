@@ -203,79 +203,28 @@ jobs:
         fi
 
     # =========================================================
-    # 5.56 预置 honk-core（honk 源码编译需要 zig + nightly Rust）
-    #      从 luci-app-honk 同版本 Release 取 aarch64 预编译二进制，
-    #      放入 honk/files/honk-core.bin，构建时 --if-needed 会直接复用。
+    # 5.56 预置 honk-core / dae 预编译二进制
+    #      上游包已改名 luci-app-daeuniverse（原 luci-app-honk）。
+    #      honk 源码编译需要 zig + nightly Rust，dae 需要完整 Go 工具链，
+    #      这里直接取上游同版本 Release 的 aarch64 静态二进制注入 files/，
+    #      Makefile 里的 --if-needed 会跳过源码编译。
+    #      注意：25.12 固件最终仍是 apk 包，这里只把上游 .ipk 当“容器”解二进制。
     # =========================================================
     - name: Prepare prebuilt honk-core
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         cd openwrt
+        . "$GITHUB_WORKSPACE/25.12/prepare-prebuilt-core.sh"
+        prepare_core honk
 
-        if ! grep -q '^CONFIG_PACKAGE_honk=y' .config; then
-          echo "ℹ️ 未选中 honk，跳过预编译 honk-core"
-          exit 0
-        fi
-
-        PKG_DIR="package/custom/daed-honk/honk"
-        if [ ! -f "$PKG_DIR/Makefile" ]; then
-          echo "❌ 未找到 $PKG_DIR/Makefile"
-          exit 1
-        fi
-
-        VER=$(sed -n 's/^PKG_VERSION:=//p' "$PKG_DIR/Makefile" | head -n 1)
-        REL=$(sed -n 's/^PKG_RELEASE:=//p' "$PKG_DIR/Makefile" | head -n 1)
-        VER_DOT=${VER//\~/.}
-        VER_TAG=${VER//\~/_}
-        echo "honk 版本: $VER (release $REL)"
-
-        TAG="honk_${VER_TAG}-r${REL}"
-        ASSET="honk_${VER_DOT}-r${REL}_aarch64_generic-openwrt-24.10.8.ipk"
-        URL="https://github.com/QiuSimons/luci-app-honk/releases/download/${TAG}/${ASSET}"
-
-        if ! curl -fsSL --retry 3 --retry-delay 5 -o /tmp/honk.ipk "$URL"; then
-          echo "⚠️ 直接下载失败，改用 API 查找同版本 asset..."
-          URL=$(gh api "repos/QiuSimons/luci-app-honk/releases?per_page=50" \
-            --jq '.[] | .assets[]? | .browser_download_url' 2>/dev/null \
-            | grep 'aarch64_generic-openwrt-24.10' | grep -F "$VER_DOT" | head -n 1)
-          if [ -z "$URL" ]; then
-            echo "❌ 未找到 $VER 的 aarch64 预编译包"
-            exit 1
-          fi
-          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/honk.ipk "$URL"
-        fi
-
-        rm -rf /tmp/honk-extract && mkdir -p /tmp/honk-extract
-        # 兼容两种包格式：标准 ar/ipk，或 “tar.gz 外壳里包 data.tar.gz”
-        if ar t /tmp/honk.ipk >/dev/null 2>&1; then
-          echo "包格式: ar/ipk"
-          ( cd /tmp/honk-extract && ar x /tmp/honk.ipk data.tar.gz )
-        else
-          echo "包格式: tar.gz"
-          tar -xzf /tmp/honk.ipk -C /tmp/honk-extract
-        fi
-        DATA=$(find /tmp/honk-extract -name data.tar.gz | head -n 1)
-        if [ -z "$DATA" ]; then
-          echo "❌ 预编译包里没有 data.tar.gz"
-          exit 1
-        fi
-        tar -xzf "$DATA" -C /tmp/honk-extract
-        BIN=$(find /tmp/honk-extract -type f -name honk-core | head -n 1)
-        if [ -z "$BIN" ]; then
-          echo "❌ 预编译包里没有 honk-core"
-          exit 1
-        fi
-        if ! file "$BIN" | grep -q 'aarch64'; then
-          echo "❌ honk-core 不是 aarch64 二进制:"
-          file "$BIN"
-          exit 1
-        fi
-
-        install -m 0755 "$BIN" "$GITHUB_WORKSPACE/openwrt/$PKG_DIR/files/honk-core.bin"
-        rm -f "$GITHUB_WORKSPACE/openwrt/$PKG_DIR/files/honk-core.bin.stamp"
-        echo "✅ 已放置预编译 honk-core，honk 将跳过 zig/rust 编译"
-        file "$GITHUB_WORKSPACE/openwrt/$PKG_DIR/files/honk-core.bin"
+    - name: Prepare prebuilt dae
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        cd openwrt
+        . "$GITHUB_WORKSPACE/25.12/prepare-prebuilt-core.sh"
+        prepare_core dae
 
     # =========================================================
     # 5.6 生成 Toolchain 缓存 Key
