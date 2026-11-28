@@ -1,0 +1,35 @@
+name: Apply 25.12-umi config patch
+
+on:
+  push:
+    branches: [AI]
+    paths:
+      - '25.12/apply_config_patch.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply config patch
+        run: |
+          set -euo pipefail
+          python3 25.12/apply_config_patch.py
+          git config user.name "patch-bot"
+          git config user.email "patch-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "ℹ️ 无改动"
+            exit 0
+          fi
+          git commit -m "fix(25.12-umi-uax3000e.config): 启用 honk/dae 与 DAEU_WITH_* 开关"
+          git push origin HEAD:AI
