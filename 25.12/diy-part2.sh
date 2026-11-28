@@ -182,3 +182,51 @@ echo "✅ 网络优化参数已写入"
 sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
 
 echo "✅ SSH2 配置完成。"
+
+# ---------------------------------------------------------
+# eBPF 构建工具链：把宿主 clang/LLVM 挂成 llvm-bpf 预编译工具链
+#   OpenWrt 25.12 的 include/bpf.mk 支持三种 BPF 工具链来源：
+#     USE_LLVM_PREBUILT -> $(TOPDIR)/llvm-bpf/bin（预编译 llvm-bpf 包）
+#     USE_LLVM_BUILD    -> 从源码编译 LLVM（数小时，Actions 上不可行）
+#     USE_LLVM_HOST     -> 宿主 clang（默认前缀 /usr/local/opt/llvm）
+#   源码树里没有 llvm-bpf/.llvm-version 时，kconfig 默认选 “BUILD_LLVM”，
+#   但该选项只在 NEED_BPF_TOOLCHAIN 时才会 select USE_LLVM_BUILD，
+#   于是 LLVM_PATH 落到 /invalid，bpf-headers 直接报
+#   "LLVM/clang version too old ... found: " 构建失败。
+#   这里把 llvm-bpf 伪装成“已下载的预编译工具链”，bin 指向宿主
+#   /usr/lib/llvm-18/bin（clang / llc / opt / llvm-dis / llvm-strip 齐全），
+#   让 kconfig 走 PREBUILT 分支，bpf-headers、kmod-sched-bpf、dae 才能编译通过。
+# ---------------------------------------------------------
+LLVM_HOST_PREFIX="/usr/lib/llvm-18"
+if [ ! -x "$LLVM_HOST_PREFIX/bin/clang" ]; then
+  CLANG_REAL="$(readlink -f "$(command -v clang 2>/dev/null || true)" 2>/dev/null || true)"
+  if [ -n "$CLANG_REAL" ]; then
+    LLVM_HOST_PREFIX="$(dirname "$(dirname "$CLANG_REAL")")"
+  fi
+fi
+
+if [ -x "$LLVM_HOST_PREFIX/bin/clang" ]; then
+  mkdir -p llvm-bpf
+  ln -sfn "$LLVM_HOST_PREFIX/bin" llvm-bpf/bin
+  { "$LLVM_HOST_PREFIX/bin/clang" --version | head -n1; } > llvm-bpf/.llvm-version
+  echo "✅ 已把宿主 LLVM 工具链挂到 llvm-bpf/bin -> $LLVM_HOST_PREFIX"
+  cat llvm-bpf/.llvm-version
+  "$LLVM_HOST_PREFIX/bin/clang" --target=bpfel -dM -E - < /dev/null | grep -m1 "__clang_major__" || true
+  for t in clang llc opt llvm-dis llvm-strip; do
+    [ -x "llvm-bpf/bin/$t" ] || { echo "❌ llvm-bpf/bin 缺少 $t"; exit 1; }
+  done
+else
+  echo "❌ 未找到可用的宿主 clang/LLVM（bpf-headers 需要 clang >= 12），构建终止"
+  ls -d /usr/lib/llvm-* 2>/dev/null || true
+  exit 1
+fi
+
+# 立即 defconfig 验证工具链选择是否真的生效（后面 Verify 步骤会再跑一次，幂等）
+make defconfig > /dev/null 2>&1 || true
+grep -E '^CONFIG_(USE_LLVM|BPF_TOOLCHAIN|HAS_BPF_TOOLCHAIN|NEED_BPF_TOOLCHAIN)' .config || true
+if grep -q '^CONFIG_USE_LLVM_PREBUILT=y' .config; then
+  echo "✅ kconfig 已选中预编译 LLVM 工具链（llvm-bpf/bin）"
+else
+  echo "❌ kconfig 未选中 USE_LLVM_PREBUILT，bpf-headers 必然失败，构建终止"
+  exit 1
+fi
