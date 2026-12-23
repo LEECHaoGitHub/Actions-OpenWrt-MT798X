@@ -38,8 +38,8 @@ git clone --depth=1 https://github.com/nikkinikki-org/OpenWrt-nikki.git package/
 
 git clone --depth=1 https://github.com/CHKayanami/OpenWrt-nikki-rs.git package/custom/nikki-rs
 
-git clone --depth=1 https://github.com/user-7392/nikki-concord.git package/custom/nikki-concord
-# git clone --depth=1 -b smart-lgbm https://github.com/user-7392/nikki-concord.git package/custom/nikki-concord
+# git clone --depth=1 https://github.com/user-7392/nikki-concord.git package/custom/nikki-concord
+git clone --depth=1 -b smart-lgbm https://github.com/user-7392/nikki-concord.git package/custom/nikki-concord
 
 git clone --depth=1 https://github.com/nikkinikki-org/OpenWrt-momo.git package/custom/momo
 
@@ -82,7 +82,7 @@ git clone https://github.com/sbwml/luci-app-mosdns -b v5 package/custom/mosdns
 git clone https://github.com/sbwml/v2ray-geodata package/custom/v2ray-geodata
 
 rm -rf feeds/packages/lang/golang
-git clone https://github.com/sbwml/packages_lang_golang -b 26.x feeds/packages/lang/golang
+git clone https://github.com/sbwml/packages_lang_golang -b 25.x feeds/packages/lang/golang
 
 # 升级替换 smartdns
 WORKINGDIR="`pwd`/feeds/packages/net/smartdns"
