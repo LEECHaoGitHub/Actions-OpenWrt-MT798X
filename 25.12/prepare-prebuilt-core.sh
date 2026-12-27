@@ -9,10 +9,58 @@
 #
 # 说明：immortalwrt 25.12 的固件包格式是 apk，但这里只是把上游的 .ipk 当作“容器”
 # 解开，取出其中的静态 aarch64 二进制；固件里的 honk / dae 仍由 buildroot 重新打包成 .apk。
-# 两个包的 Makefile 都是 `build_xxx_core.sh --if-needed`，只要 files/ 下已有二进制
-# 且没有 .stamp，就直接复用、跳过源码编译。
+# 两个包的 Makefile 都是 `build_xxx_core.sh --if-needed`：只有 files/ 下的二进制
+# 带着内容完全匹配的 .stamp（源码 revision、target、构建脚本 hash、二进制 sha256
+# 等元数据）时才复用并跳过源码编译；没有 .stamp 或元数据对不上，一律判定为
+# stale 并回退源码编译（honk 需要 zig，runner 上没有，必然失败）。
+# 上游 .ipk 里不含 .stamp，所以这里放置二进制后必须按上游 build 脚本的
+# artifact_metadata 公式补写 .stamp，并立刻用 --if-needed 自检确认会被复用。
 
 RELEASES_REPO="QiuSimons/luci-app-daeuniverse"    # 原 QiuSimons/luci-app-honk，已改名
+
+# 按上游 build_<name>_core.sh 的 artifact_metadata 公式生成 .stamp。
+# 公式字段必须与上游脚本逐字一致（包括 RUSTFLAGS/GOFLAGS 等环境变量的取值），
+# 否则 --if-needed 校验不过、回退源码编译。工作流里已把这些变量在
+# Prepare 与 Compile 两个步骤固定为相同取值，避免两步环境不一致导致 stamp 失效。
+# 用法：write_prebuilt_stamp <honk|dae> <pkgdir> <out文件名>
+write_prebuilt_stamp() {
+	local name="$1" pkgdir="$2" out="$3"
+	local src_url revision target recipe bin_sha
+	bin_sha=$(sha256sum "$pkgdir/files/$out" | cut -d' ' -f1)
+	case "$name" in
+	honk)
+		src_url=$(sed -n 's/^[[:space:]]*HONK_SRC_URL:=//p' "$pkgdir/Makefile" | head -n 1)
+		revision=$(sed -n 's/^[[:space:]]*HONK_SRC_VERSION:=//p' "$pkgdir/Makefile" | head -n 1)
+		target="aarch64-unknown-linux-musl"
+		recipe=$(sha256sum "$pkgdir/build_honk_core.sh" | cut -d' ' -f1)
+		local toolchain_recipe
+		toolchain_recipe=$(sha256sum "$pkgdir/honk_toolchain.sh" | cut -d' ' -f1)
+		[ -n "$src_url" ] && [ -n "$revision" ] || return 1
+		printf '%s\n' 'format=2' "core=$name" \
+			"source_url=$src_url" "revision=$revision" \
+			"target=$target" "recipe=$recipe" \
+			"toolchain_recipe=$toolchain_recipe" \
+			"RUSTFLAGS=${RUSTFLAGS:-}" \
+			"CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-}" \
+			"sha256=$bin_sha" > "$pkgdir/files/$out.stamp"
+		;;
+	dae)
+		src_url=$(sed -n 's/^[[:space:]]*DAE_SRC_URL:=//p' "$pkgdir/Makefile" | head -n 1)
+		revision=$(sed -n 's/^[[:space:]]*DAE_SRC_VERSION:=//p' "$pkgdir/Makefile" | head -n 1)
+		target="aarch64-linux"
+		recipe=$(sha256sum "$pkgdir/build_dae_core.sh" | cut -d' ' -f1)
+		[ -n "$src_url" ] && [ -n "$revision" ] || return 1
+		printf '%s\n' 'format=2' "core=$name" \
+			"source_url=$src_url" "revision=$revision" \
+			"target=$target" "recipe=$recipe" \
+			"GOFLAGS=${GOFLAGS:-}" "GOAMD64=${GOAMD64:-v1}" \
+			"sha256=$bin_sha" > "$pkgdir/files/$out.stamp"
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
 
 prepare_core() {
 	local name="$1" flag pkgdir binname out
@@ -76,10 +124,10 @@ prepare_core() {
 		assets=$(gh api "repos/${RELEASES_REPO}/releases?per_page=30" \
 			--jq '.[].assets[]?.browser_download_url' 2>/dev/null || true)
 		if [ -n "$assets" ]; then
+			# 必须与 Makefile 的 PKG_VERSION 完全一致：.stamp 会声明该二进制
+			# 对应 Makefile 锁定的源码 revision，版本对不上的包不能拿来冒充。
 			url=$(printf '%s\n' "$assets" | grep -F "/${name}_" | grep -F 'aarch64_generic' \
 				| grep -F 'openwrt-24.10' | grep -F "$ver_dot" | head -n 1)
-			[ -n "$url" ] || url=$(printf '%s\n' "$assets" | grep -F "/${name}_" | grep -F 'aarch64_generic' \
-				| grep -F 'openwrt-24.10' | head -n 1)
 		fi
 	fi
 
@@ -125,7 +173,20 @@ prepare_core() {
 	fi
 
 	install -Dm755 "$bin" "$pkgdir/files/$out"
-	rm -f "$pkgdir/files/$out.stamp"
-	echo "✅ 已放置预编译 ${name} → $pkgdir/files/$out（构建时会跳过源码编译）"
+	# 补写 .stamp：没有它（或元数据对不上）上游 --if-needed 会判定 stale
+	# 并回退源码编译，honk 需要 zig、dae 需要 Go 工具链，runner 上都没有。
+	if ! write_prebuilt_stamp "$name" "$pkgdir" "$out"; then
+		echo "❌ 生成 ${name} 的 .stamp 失败（Makefile 缺少源码 URL/revision？）"
+		return 1
+	fi
+	echo "✅ 已放置预编译 ${name} → $pkgdir/files/$out（含 .stamp）"
 	file "$pkgdir/files/$out"
+	# 立刻自检：让上游脚本亲自确认这个二进制会被复用。校验不过时它会
+	# 尝试源码重建并在这里就失败，好过编译 30 分钟后才在 Compile 步骤报错。
+	echo "🔎 自检 ${name} 预编译复用（build_${name}_core.sh --if-needed）..."
+	if ! bash "$pkgdir/build_${name}_core.sh" --if-needed aarch64 "$pkgdir/files/$out"; then
+		echo "❌ ${name} 预编译自检失败：上游脚本不认可该二进制/.stamp（上游元数据公式可能已变更，需同步 write_prebuilt_stamp）"
+		return 1
+	fi
+	echo "✅ ${name} 预编译自检通过，构建时将跳过源码编译"
 }
