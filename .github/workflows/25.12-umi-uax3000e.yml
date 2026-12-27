@@ -207,12 +207,20 @@ jobs:
     #      上游包已改名 luci-app-daeuniverse（原 luci-app-honk）。
     #      honk 源码编译需要 zig + nightly Rust，dae 需要完整 Go 工具链，
     #      这里直接取上游同版本 Release 的 aarch64 静态二进制注入 files/，
-    #      Makefile 里的 --if-needed 会跳过源码编译。
+    #      并补写上游 --if-needed 校验要求的 .stamp 元数据（缺 stamp 会被
+    #      判定 stale 回退源码编译，runner 没有 zig 必然失败），Makefile
+    #      里的 --if-needed 才会跳过源码编译。
     #      注意：25.12 固件最终仍是 apk 包，这里只把上游 .ipk 当“容器”解二进制。
+    #      RUSTFLAGS/GOFLAGS 等变量参与 .stamp 元数据，Prepare 与 Compile
+    #      两步必须固定为相同取值，否则 Compile 时 stamp 校验不过。
     # =========================================================
     - name: Prepare prebuilt honk-core
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RUSTFLAGS: ""
+        CARGO_ENCODED_RUSTFLAGS: ""
+        GOFLAGS: ""
+        GOAMD64: "v1"
       run: |
         cd openwrt
         . "$GITHUB_WORKSPACE/25.12/prepare-prebuilt-core.sh"
@@ -221,6 +229,10 @@ jobs:
     - name: Prepare prebuilt dae
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RUSTFLAGS: ""
+        CARGO_ENCODED_RUSTFLAGS: ""
+        GOFLAGS: ""
+        GOAMD64: "v1"
       run: |
         cd openwrt
         . "$GITHUB_WORKSPACE/25.12/prepare-prebuilt-core.sh"
@@ -457,6 +469,13 @@ jobs:
     # =========================================================
     - name: Compile the firmware
       id: compile
+      env:
+        # 与 Prepare prebuilt 步骤保持一致：这些变量参与 honk/dae 预编译
+        # .stamp 元数据校验，取值不同会判定 stale 回退源码编译（缺 zig 失败）。
+        RUSTFLAGS: ""
+        CARGO_ENCODED_RUSTFLAGS: ""
+        GOFLAGS: ""
+        GOAMD64: "v1"
       run: |
         cd openwrt
 
