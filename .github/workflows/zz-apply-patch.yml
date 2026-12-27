@@ -1,0 +1,39 @@
+name: Apply 25.12-umi patch
+
+on:
+  push:
+    branches: [AI]
+    paths:
+      - '25.12/apply_patch.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-25.12-umi-patch
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          python3 25.12/apply_patch.py
+          git config user.name "patch-bot"
+          git config user.email "patch-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "ℹ️ 无改动"
+            exit 0
+          fi
+          git commit -m "fix(25.12-umi-uax3000e): 适配 luci-app-daeuniverse 新包名，注入预编译 honk/dae 二进制"
+          git push origin HEAD:AI
